@@ -1,0 +1,91 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git zip unzip autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev automake build-essential libltdl-dev ccache
+
+      - name: Install Buildozer & Cython
+        run: |
+          pip install --upgrade pip
+          pip install buildozer cython==0.29.36 virtualenv
+
+      - name: Pre-install Android SDK & Build-Tools 34.0.0
+        run: |
+          SDK_ROOT="/home/runner/.buildozer/android/platform/android-sdk"
+          mkdir -p "$SDK_ROOT/cmdline-tools/latest"
+          
+          # Download cmdline-tools if sdkmanager not present
+          if [ ! -f "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            echo "Downloading Android command-line tools..."
+            wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O /tmp/cmdline-tools.zip
+            unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-tmp
+            # Move contents to the latest directory
+            if [ -d "/tmp/cmdline-tools-tmp/cmdline-tools" ]; then
+              cp -r /tmp/cmdline-tools-tmp/cmdline-tools/* "$SDK_ROOT/cmdline-tools/latest/"
+            else
+              cp -r /tmp/cmdline-tools-tmp/* "$SDK_ROOT/cmdline-tools/latest/"
+            fi
+            rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-tools-tmp
+            chmod +x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          
+          # Accept licenses
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_ROOT" --licenses || true
+          
+          # Install required SDK components
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          
+          # Ensure buildozer.spec has correct build_tools version
+          if [ -f buildozer.spec ]; then
+            sed -i 's/^.*android\.build_tools\s*=.*/android.build_tools = 34.0.0/' buildozer.spec
+            grep -q '^android.build_tools' buildozer.spec || echo 'android.build_tools = 34.0.0' >> buildozer.spec
+            # Also set build_tools_version
+            sed -i 's/^.*build_tools_version\s*=.*/build_tools_version = 34.0.0/' buildozer.spec
+          fi
+          
+          # Set environment variables
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$SDK_ROOT/build-tools/34.0.0:$PATH"
+          
+          # Ensure aidl is accessible
+          if [ -f "$SDK_ROOT/build-tools/34.0.0/aidl" ]; then
+            chmod +x "$SDK_ROOT/build-tools/34.0.0/aidl"
+            export PATH="$SDK_ROOT/build-tools/34.0.0:$PATH"
+          fi
+
+      - name: Build APK with Buildozer
+        run: |
+          export ANDROID_SDK_ROOT="/home/runner/.buildozer/android/platform/android-sdk"
+          export PATH="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools:$ANDROID_SDK_ROOT/build-tools/34.0.0:$PATH"
+          buildozer -v android debug
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk-debug
+          path: bin/*.apk
+          if-no-files-found: error
